@@ -197,3 +197,29 @@ the channel during a watch session the user starts.
 APK: GitHub Releases, tag `floating-v*`. Debug-signed on purpose: this
 repo is public and holds no private key, so a future update may need
 uninstalling the old build first if the signature changes.
+
+## صلاحيات شاملة / Full powers — v0.5.0
+
+حتى لا نحتاج تحديث الإضافة عند كل قدرة جديدة:
+
+- `eval_gdscript`: تنفيذ GDScript عام في المحرر بنتيجة مرجعة
+  (متغيرات: `core`, `root`, `editor`).
+- ملفات المشروع: `read_file` / `write_file` / `list_dir` /
+  `delete_file` / `move_file` داخل `res://` فقط، أنواع نصية آمنة،
+  وحذف أو نقل `project.godot` مرفوض.
+- إعدادات المشروع وخريطة الإدخال: `get_project_setting` /
+  `set_project_setting` / `list_input_actions` / `add_input_action`.
+- `get_editor_log`: ذيل سجل المحرر إن وجد ملفه، و`screenshot`
+  بأفضل جهد مع أبعاد الصورة.
+
+**أمان صريح: الرمز يساوي تحكماً كاملاً في المحرر والمشروع**، لأن
+`eval_gdscript` تنفيذ كود عام بتصميمه. لا تشارك الرمز ولا رابط
+الاقتران أبداً، وأبق الخادم محلياً أو على شبكتك الخاصة (Tailscale)
+أو نفق جلسة تغلقه بعدها.
+
+Full powers so new capabilities need no plugin update: `eval_gdscript`
+(arbitrary GDScript in the editor with a returned value), project
+file tools inside `res://` only, project settings and input-map
+tools, editor-log tail, best-effort screenshot. **Security: the token
+equals full control** because eval is arbitrary code by design. Never
+share the token or pairing link.

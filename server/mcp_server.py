@@ -97,6 +97,48 @@ TOOLS = [
     {"name": "screenshot",
      "description": "Best-effort PNG screenshot of the editor viewport, base64.",
      "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "eval_gdscript",
+     "description": "FULL POWER: run arbitrary GDScript in the editor "
+                    "(variables: core, root, editor; return a value). "
+                    "Token holder has full control; never share it.",
+     "inputSchema": {"type": "object", "properties": {
+         "code": {"type": "string"}}, "required": ["code"]}},
+    {"name": "read_file", "description": "Read a text file under res://.",
+     "inputSchema": {"type": "object", "properties": {
+         "path": {"type": "string"}}, "required": ["path"]}},
+    {"name": "write_file", "description": "Write a text file under res://.",
+     "inputSchema": {"type": "object", "properties": {
+         "path": {"type": "string"}, "content": {"type": "string"}},
+         "required": ["path", "content"]}},
+    {"name": "list_dir", "description": "List a project directory under res://.",
+     "inputSchema": {"type": "object", "properties": {
+         "path": {"type": "string"}}}},
+    {"name": "delete_file", "description": "Delete a file/dir inside res://.",
+     "inputSchema": {"type": "object", "properties": {
+         "path": {"type": "string"}}, "required": ["path"]}},
+    {"name": "move_file", "description": "Move/rename inside res://.",
+     "inputSchema": {"type": "object", "properties": {
+         "from": {"type": "string"}, "to": {"type": "string"}},
+         "required": ["from", "to"]}},
+    {"name": "get_project_setting", "description": "Read a project setting.",
+     "inputSchema": {"type": "object", "properties": {
+         "key": {"type": "string"}}, "required": ["key"]}},
+    {"name": "set_project_setting",
+     "description": "Set and save a project setting.",
+     "inputSchema": {"type": "object", "properties": {
+         "key": {"type": "string"}, "value": {}},
+         "required": ["key", "value"]}},
+    {"name": "list_input_actions", "description": "List input actions and events.",
+     "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "add_input_action",
+     "description": "Add an input action, optionally bound to a key name.",
+     "inputSchema": {"type": "object", "properties": {
+         "action": {"type": "string"}, "key": {"type": "string"}},
+         "required": ["action"]}},
+    {"name": "get_editor_log",
+     "description": "Tail the editor/engine log file if present.",
+     "inputSchema": {"type": "object", "properties": {
+         "lines": {"type": "integer"}}}},
 ]
 
 

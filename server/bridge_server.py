@@ -108,8 +108,12 @@ CHAT_IMAGE_MIMES = {"image/png": ".png", "image/jpeg": ".jpg",
                     "image/webp": ".webp"}
 
 MUTATING = {"create_scene", "open_scene", "create_script", "attach_script", "add_node", "delete_node", "set_property", "connect_signal",
-            "save_scene", "run_scene", "stop_scene"}
-READONLY = {"ping", "get_scene_tree", "get_property", "screenshot"}
+            "save_scene", "run_scene", "stop_scene", "eval_gdscript",
+            "write_file", "delete_file", "move_file",
+            "set_project_setting", "add_input_action"}
+READONLY = {"ping", "get_scene_tree", "get_property", "screenshot",
+            "read_file", "list_dir", "get_project_setting",
+            "list_input_actions", "get_editor_log"}
 
 if not TOKEN:
     print("[bridge] BRIDGE_TOKEN is not set. Refusing to start without a token.",

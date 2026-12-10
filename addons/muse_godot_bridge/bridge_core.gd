@@ -12,6 +12,13 @@ extends Node
 ## acknowledged again WITHOUT being applied twice (exactly-once effect).
 ## Status text reports: connected / syncing (n pending) /
 ## disconnected (n pending, last known) / reconnecting.
+##
+## Full powers (v0.5.0): eval_gdscript runs arbitrary GDScript in the
+## editor, plus project file/settings/input tools, so new capabilities
+## need no plugin update. SECURITY: whoever holds the token has FULL
+## control of the editor and project. Never share the token or the
+## pairing link; the server binds locally / via the user's own tunnel
+## or tailnet only.
 
 signal status_changed(text: String)
 
@@ -201,6 +208,28 @@ func handle_tool(method: String, params: Dictionary) -> Dictionary:
 			return _tool_stop_scene()
 		"screenshot":
 			return _tool_screenshot()
+		"eval_gdscript":
+			return _tool_eval_gdscript(params)
+		"read_file":
+			return _tool_read_file(params)
+		"write_file":
+			return _tool_write_file(params)
+		"list_dir":
+			return _tool_list_dir(params)
+		"delete_file":
+			return _tool_delete_file(params)
+		"move_file":
+			return _tool_move_file(params)
+		"get_project_setting":
+			return _tool_get_project_setting(params)
+		"set_project_setting":
+			return _tool_set_project_setting(params)
+		"list_input_actions":
+			return _tool_list_input_actions()
+		"add_input_action":
+			return _tool_add_input_action(params)
+		"get_editor_log":
+			return _tool_get_editor_log(params)
 		_:
 			return {"error": "unknown tool: " + method}
 
@@ -533,18 +562,231 @@ func _tool_stop_scene() -> Dictionary:
 func _tool_screenshot() -> Dictionary:
 	# Best effort: capture the editor base viewport. May be unavailable
 	# headlessly or on some Android builds; report honestly then.
-	if editor_interface == null:
-		return {"error": "screenshot needs the editor"}
-	var base: Control = editor_interface.get_base_control()
-	if base == null:
-		return {"error": "no editor base control"}
-	var img := base.get_viewport().get_texture().get_image()
+	var img: Image = null
+	if editor_interface != null:
+		var base: Control = editor_interface.get_base_control()
+		if base != null:
+			img = base.get_viewport().get_texture().get_image()
+	if img == null or img.is_empty():
+		# Fallback: this node's viewport (running scene / headless may
+		# still be empty; reported honestly below).
+		img = get_viewport().get_texture().get_image()
 	if img == null or img.is_empty():
 		return {"error": "viewport image empty"}
 	if img.get_width() > 960:
 		img.resize(960, int(960.0 * img.get_height() / img.get_width()))
 	var png := img.save_png_to_buffer()
-	return {"format": "png", "base64": Marshalls.raw_to_base64(png)}
+	return {"format": "png", "width": img.get_width(),
+		"height": img.get_height(),
+		"base64": Marshalls.raw_to_base64(png)}
+
+
+# ------------------------------------------------------- full powers v0.5.0
+# SECURITY: eval_gdscript is arbitrary code execution in the editor by
+# design, so future capabilities need no plugin update. The token is
+# therefore full control: never share it or the pairing link.
+
+const TEXT_EXTS := [".gd", ".tscn", ".tres", ".txt", ".md", ".json",
+	".cfg", ".ini", ".csv", ".xml", ".shader", ".gdshader", ".godot",
+	".import", ".uid", ".svg"]
+const MAX_FILE_BYTES := 1000000
+
+
+func _tool_eval_gdscript(params: Dictionary) -> Dictionary:
+	# Params: code (GDScript statements; use `return value` to send a
+	# result back; variables available: core, root, editor).
+	var code := str(params.get("code", ""))
+	if code.strip_edges() == "":
+		return {"error": "code is required"}
+	var indented := ""
+	for line in code.split("\n"):
+		indented += "\t" + line + "\n"
+	var source := "extends RefCounted\n\nfunc run(core, root, editor):\n" + indented
+	var script := GDScript.new()
+	script.source_code = source
+	var err := script.reload()
+	if err != OK:
+		return {"error": "eval compile failed: %d" % err}
+	var obj: Object = script.new()
+	var result: Variant = obj.call("run", self, _root(), editor_interface)
+	return {"result": _to_json(result)}
+
+
+func _valid_project_path(path: String, need_text_ext := false) -> bool:
+	if not path.begins_with("res://") or path.contains("..") \
+			or path.contains("\\"):
+		return false
+	if need_text_ext:
+		var ok := false
+		for ext in TEXT_EXTS:
+			if path.to_lower().ends_with(ext):
+				ok = true
+				break
+		if not ok:
+			return false
+	return true
+
+
+func _tool_read_file(params: Dictionary) -> Dictionary:
+	var path := str(params.get("path", ""))
+	if not _valid_project_path(path, true):
+		return {"error": "path must be a text file under res://: " + path}
+	if not FileAccess.file_exists(path):
+		return {"error": "file not found: " + path}
+	var content := FileAccess.get_file_as_string(path)
+	if content.to_utf8_buffer().size() > MAX_FILE_BYTES:
+		return {"error": "file too large"}
+	return {"path": path, "content": content,
+		"bytes": content.to_utf8_buffer().size()}
+
+
+func _tool_write_file(params: Dictionary) -> Dictionary:
+	var path := str(params.get("path", ""))
+	if not _valid_project_path(path, true):
+		return {"error": "path must be a text file under res://: " + path}
+	if path == "res://project.godot":
+		return {"error": "use set_project_setting for project.godot"}
+	if not params.has("content"):
+		return {"error": "content is required"}
+	var content := str(params.get("content", ""))
+	if content.to_utf8_buffer().size() > MAX_FILE_BYTES:
+		return {"error": "content too large"}
+	_ensure_parent_dir(path)
+	var fh := FileAccess.open(path, FileAccess.WRITE)
+	if fh == null:
+		return {"error": "cannot write: %s (error %d)"
+			% [path, FileAccess.get_open_error()]}
+	fh.store_string(content)
+	fh.close()
+	if editor_interface != null:
+		var fs: Object = editor_interface.get_resource_filesystem()
+		if fs != null:
+			fs.scan()
+	return {"written": true, "path": path,
+		"bytes": content.to_utf8_buffer().size()}
+
+
+func _tool_list_dir(params: Dictionary) -> Dictionary:
+	var path := str(params.get("path", "res://"))
+	if not _valid_project_path(path):
+		return {"error": "path must be under res://: " + path}
+	var dir := DirAccess.open(path)
+	if dir == null:
+		return {"error": "cannot open dir: " + path}
+	var entries: Array = []
+	dir.list_dir_begin()
+	var name := dir.get_next()
+	while name != "":
+		if name != "." and name != "..":
+			entries.append({"name": name, "dir": dir.current_is_dir()})
+		name = dir.get_next()
+	dir.list_dir_end()
+	entries.sort_custom(func(a, b): return str(a["name"]) < str(b["name"]))
+	return {"path": path, "entries": entries}
+
+
+func _tool_delete_file(params: Dictionary) -> Dictionary:
+	var path := str(params.get("path", ""))
+	if not _valid_project_path(path) or path == "res://" \
+			or path == "res://project.godot":
+		return {"error": "refusing to delete: " + path}
+	if not FileAccess.file_exists(path) \
+			and not DirAccess.dir_exists_absolute(
+				ProjectSettings.globalize_path(path)):
+		return {"deleted": path, "already": true}
+	var err := DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+	if err != OK:
+		return {"error": "delete failed: %d" % err}
+	return {"deleted": path}
+
+
+func _tool_move_file(params: Dictionary) -> Dictionary:
+	var from_path := str(params.get("from", ""))
+	var to_path := str(params.get("to", ""))
+	if not _valid_project_path(from_path) or not _valid_project_path(to_path) \
+			or from_path == "res://project.godot" \
+			or to_path == "res://project.godot":
+		return {"error": "paths must be inside res:// and not project.godot"}
+	_ensure_parent_dir(to_path)
+	var err := DirAccess.rename_absolute(
+		ProjectSettings.globalize_path(from_path),
+		ProjectSettings.globalize_path(to_path))
+	if err != OK:
+		return {"error": "move failed: %d" % err}
+	return {"moved": true, "from": from_path, "to": to_path}
+
+
+func _tool_get_project_setting(params: Dictionary) -> Dictionary:
+	var key := str(params.get("key", ""))
+	if key == "" or not ProjectSettings.has_setting(key):
+		return {"error": "setting not found: " + key}
+	return {"key": key, "value": _to_json(ProjectSettings.get_setting(key))}
+
+
+func _tool_set_project_setting(params: Dictionary) -> Dictionary:
+	var key := str(params.get("key", ""))
+	if key == "" or not params.has("value"):
+		return {"error": "key and value are required"}
+	ProjectSettings.set_setting(key, _from_json(params.get("value")))
+	var err := ProjectSettings.save()
+	if err != OK:
+		return {"error": "settings save failed: %d" % err}
+	return {"key": key, "value": _to_json(ProjectSettings.get_setting(key)),
+		"saved": true}
+
+
+func _tool_list_input_actions() -> Dictionary:
+	var actions: Array = []
+	for action in InputMap.get_actions():
+		var events: Array = []
+		for event in InputMap.action_get_events(action):
+			events.append(event.as_text())
+		actions.append({"action": str(action), "events": events})
+	return {"actions": actions}
+
+
+func _tool_add_input_action(params: Dictionary) -> Dictionary:
+	# Params: action, key (e.g. "Space", "W", "Left" via OS keycode name).
+	var action := str(params.get("action", ""))
+	var key_name := str(params.get("key", ""))
+	if action == "":
+		return {"error": "action is required"}
+	if not InputMap.has_action(action):
+		InputMap.add_action(action)
+	if key_name != "":
+		var keycode := OS.find_keycode_from_string(key_name)
+		if keycode == KEY_NONE:
+			return {"error": "unknown key name: " + key_name}
+		var event := InputEventKey.new()
+		event.physical_keycode = keycode
+		if not InputMap.action_has_event(action, event):
+			InputMap.action_add_event(action, event)
+		# Persist into project settings like the editor does.
+		var setting_key := "input/" + action
+		var events: Array = []
+		for ev in InputMap.action_get_events(action):
+			events.append(ev)
+		ProjectSettings.set_setting(setting_key,
+			{"deadzone": 0.5, "events": events})
+		ProjectSettings.save()
+	return {"action": action, "key": key_name, "saved": true}
+
+
+func _tool_get_editor_log(params: Dictionary) -> Dictionary:
+	# Best effort: tail the engine log file (user://logs/godot.log).
+	var max_lines := int(params.get("lines", 100))
+	var candidates := ["user://logs/godot.log"]
+	var log_path := str(ProjectSettings.get_setting(
+		"debug/file_logging/log_path", ""))
+	if log_path != "":
+		candidates.push_front(log_path)
+	for candidate in candidates:
+		if FileAccess.file_exists(candidate):
+			var lines := FileAccess.get_file_as_string(candidate).split("\n")
+			var tail := lines.slice(maxi(lines.size() - max_lines, 0))
+			return {"path": candidate, "lines": tail}
+	return {"error": "no editor log file found (file logging may be off)",
+		"tried": candidates}
 
 
 # ------------------------------------------------------------ JSON values
