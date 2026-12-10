@@ -2,7 +2,7 @@
 extends EditorPlugin
 ## Muse-Godot Bridge editor plugin.
 ## Adds a small dock: server URL + token + connect button + status.
-## The agent edits the open scene through the local Node.js bridge server;
+## The agent edits the open scene through the local Python bridge server;
 ## every edit goes through EditorUndoRedoManager, so Ctrl+Z undoes it.
 
 const Core := preload("res://addons/muse_godot_bridge/bridge_core.gd")
@@ -53,7 +53,7 @@ func _enter_tree() -> void:
 	_dock.add_child(_status)
 
 	var hint := Label.new()
-	hint.text = "Start the Python server in Termux first.\nLocalhost only; never expose without a token."
+	hint.text = "Start the Python server in Termux first.\nAuto-reconnects; queued commands sync in order.\nLocalhost only; never expose without a token."
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_dock.add_child(hint)
 
