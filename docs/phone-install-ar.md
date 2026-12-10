@@ -97,4 +97,5 @@ Ctrl+Z للتراجع عن أي خطوة.
 `addons/muse_godot_bridge` المحدث إلى مشروعك فوق القديم، وفي Godot
 عطّل الإضافة من Project Settings ثم Plugins وأعد تفعيلها، واضغط
 Connect في لوحة Muse Bridge. من v0.3.0 يستطيع الوكيل إنشاء مشهد
-جديد وفتحه بنفسه بأداتي create_scene وopen_scene.
+جديد وفتحه بنفسه بأداتي create_scene وopen_scene، ومن v0.4.0 يكتب
+سكربتات GDScript ويرفقها بالعقد بأداتي create_script وattach_script.
