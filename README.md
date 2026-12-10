@@ -86,7 +86,7 @@ never queued.
 
 ## الأدوات / Tools
 
-`ping` · `get_scene_tree` · `add_node` · `delete_node` · `set_property` ·
+`ping` · `get_scene_tree` · `create_scene` · `open_scene` · `add_node` · `delete_node` · `set_property` ·
 `get_property` · `connect_signal` · `save_scene` · `run_scene` ·
 `stop_scene` · `screenshot` (best effort)
 
@@ -140,3 +140,13 @@ verification step.
 ## الرخصة / License
 
 MIT — انظر [LICENSE](LICENSE).
+
+
+v0.3.0 — أداتا `create_scene` و`open_scene`: الوكيل ينشئ مشهداً جديداً
+بعقدة جذر يختار نوعها، يفتحه في المحرر ويحفظه في مسار `res://`، أو يفتح
+مشهداً موجوداً بمساره، فلا يتعطل العمل عند «no scene open».
+
+v0.3.0 — `create_scene` and `open_scene` tools: the agent creates a new
+scene with a chosen root type, opens it in the editor and saves it to a
+`res://` path, or opens an existing scene by path, so work no longer
+stalls on "no scene open".
