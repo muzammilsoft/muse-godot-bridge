@@ -3,16 +3,23 @@
 
 Point any MCP client at:  python3 server/mcp_server.py
 Forwards tool calls to the bridge server HTTP /rpc endpoint.
-Env: BRIDGE_URL (default http://127.0.0.1:8765), BRIDGE_TOKEN (required).
-Standard library only.
+Env: BRIDGE_URL (default http://127.0.0.1:8765 — or the temporary tunnel
+URL for the session), BRIDGE_TOKEN (required).
+Mutating calls go through the agent-side persistent queue (agent_client.py):
+if the phone/tunnel is unreachable they are kept, in order, and flushed on
+reconnect; the tool result then says {"queued": true, ...}. Read-only
+tools fail fast when offline. Standard library only.
 """
 import json
 import os
 import sys
-import urllib.request
 
-BASE = os.environ.get("BRIDGE_URL", "http://127.0.0.1:8765")
-TOKEN = os.environ.get("BRIDGE_TOKEN", "")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import agent_client  # noqa: E402
+
+BASE = agent_client.BASE
+TOKEN = agent_client.TOKEN
+QUEUE = agent_client.AgentQueue()
 
 TOOLS = [
     {"name": "ping", "description": "Check the Godot plugin connection.",
@@ -64,18 +71,13 @@ TOOLS = [
 
 
 def call_bridge(method: str, params: dict):
-    req = urllib.request.Request(
-        BASE + "/rpc",
-        data=json.dumps({"jsonrpc": "2.0", "id": 1, "method": method,
-                         "params": params or {}}).encode(),
-        headers={"Content-Type": "application/json",
-                 "Authorization": "Bearer " + TOKEN},
-        method="POST")
-    with urllib.request.urlopen(req, timeout=60) as res:
-        data = json.load(res)
-    if data.get("error"):
-        raise RuntimeError(data["error"].get("message", "bridge error"))
-    return data.get("result")
+    # Best-effort flush of anything queued from an earlier disconnection,
+    # then the call itself (queued persistently if offline + mutating).
+    try:
+        agent_client.flush(QUEUE, wait_applied=False)
+    except Exception:  # noqa: BLE001 - flush is best effort here
+        pass
+    return agent_client.call(method, params or {}, QUEUE)
 
 
 def main():
@@ -104,7 +106,7 @@ def main():
                 reply({"protocolVersion": "2024-11-05",
                        "capabilities": {"tools": {}},
                        "serverInfo": {"name": "muse-godot-bridge",
-                                      "version": "0.1.0"}})
+                                      "version": "0.2.0"}})
             elif method == "notifications/initialized":
                 pass
             elif method == "tools/list":
