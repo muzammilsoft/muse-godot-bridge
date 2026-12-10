@@ -27,6 +27,21 @@ TOOLS = [
     {"name": "get_scene_tree",
      "description": "Read the open scene node tree (name, type, path, children).",
      "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "create_scene",
+     "description": "Create a new scene with a root node, open it in the "
+                    "editor and save it. Use when no scene is open.",
+     "inputSchema": {"type": "object", "properties": {
+         "root_type": {"type": "string",
+                       "description": "Root class, default Node2D (or Control, Node3D)"},
+         "root_name": {"type": "string", "description": "Default Main"},
+         "path": {"type": "string",
+                  "description": "res://....tscn, default res://agent_scene.tscn"},
+         "overwrite": {"type": "boolean",
+                       "description": "Default false: existing file is opened"}}}},
+    {"name": "open_scene",
+     "description": "Open an existing scene file in the editor by res:// path.",
+     "inputSchema": {"type": "object", "properties": {
+         "path": {"type": "string"}}, "required": ["path"]}},
     {"name": "add_node",
      "description": "Add a node to the open scene. Undoable with Ctrl+Z.",
      "inputSchema": {"type": "object", "properties": {
@@ -106,7 +121,7 @@ def main():
                 reply({"protocolVersion": "2024-11-05",
                        "capabilities": {"tools": {}},
                        "serverInfo": {"name": "muse-godot-bridge",
-                                      "version": "0.2.0"}})
+                                      "version": "0.3.0"}})
             elif method == "notifications/initialized":
                 pass
             elif method == "tools/list":
