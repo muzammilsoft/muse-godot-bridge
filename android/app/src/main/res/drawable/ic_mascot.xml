@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Original diamond mascot drawn for this unofficial app; not a Meta logo. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#0B1E3A"
+        android:pathData="M54,4 L104,54 L54,104 L4,54 Z"/>
+    <path android:fillColor="#2E9BFF"
+        android:pathData="M54,18 L90,54 L54,90 L18,54 Z"/>
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M38,44 a6,7 0 1,0 0.1,0 M70,44 a6,7 0 1,0 0.1,0"/>
+    <path android:strokeColor="#FFFFFF" android:strokeWidth="4"
+        android:strokeLineCap="round" android:fillColor="#00000000"
+        android:pathData="M42,64 Q54,74 66,64"/>
+</vector>

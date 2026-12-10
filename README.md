@@ -163,3 +163,37 @@ GDScript file inside the project (`res://....gd` only), reloads it in
 the editor, and attaches it to a node in the open scene through the
 undo system, so movement and jumping are now agent-buildable. Both
 tools are mutating sync commands.
+
+## Muse Floating Assistant (unofficial) — v0.5.0
+
+تطبيق أندرويد غير رسمي من KG Solutions، ليس من Meta ولا يمثلها،
+ولا يستخدم شعارها. دائرة تميمة أصلية عائمة فوق محرر Godot تفتح لوحة
+محادثة عربية قابلة للتصغير والتكبير بالسحب والطي إلى الدائرة، لمراسلة
+الوكيل عبر قناة محادثة خادم الجسر دون واتساب أو تطبيق Muse في
+الذاكرة. إرسال عدة رسائل متتالية دون انتظار الرد، زر إيقاف يلغي الرد
+المنتظر، وإرسال صور من المعرض.
+
+الاقتران ديناميكي: الإعداد اليدوي مرة واحدة فقط (إذن الظهور فوق
+التطبيقات). الخادم يطبع عند بدئه كود اقتران جلسة قصيراً ورابطاً عميقاً
+`musefloating://pair?server=...&code=...`، التطبيق يلتقط الكود أو
+الرابط فيتصل وحده ويحفظ الخادم والرمز، وعند بدء جلسة جديدة يعيد
+الاتصال تلقائياً بآخر خادم معروف ويتحقق من صحته. الكود لمرة واحدة
+وينتهي بعد 10 دقائق، فعامله كالرمز ولا تشاركه.
+
+الوكيل لا يستقبل الأحداث إلا عبر قنواته، فيترقب رسائل القناة دورياً
+أثناء جلسة يطلبها المستخدم (`/chat/watch`) ويرد فيها.
+
+Muse Floating Assistant (unofficial) is an unofficial Android app by
+KG Solutions, not from or endorsed by Meta, with an original diamond
+mascot. A floating bubble over the Godot editor opens a resizable
+Arabic chat panel talking to the bridge server chat channel: send
+several messages without waiting, stop a pending reply, send images.
+Dynamic pairing: one-time setup only (overlay permission); the server
+prints a short one-time session code and a `musefloating://pair`
+deep link, the app redeems it, connects by itself, and later
+reconnects automatically to the last known server. The agent polls
+the channel during a watch session the user starts.
+
+APK: GitHub Releases, tag `floating-v*`. Debug-signed on purpose: this
+repo is public and holds no private key, so a future update may need
+uninstalling the old build first if the signature changes.

@@ -30,6 +30,30 @@ commands go through a PERSISTENT command queue on disk:
   - Read-only tools (ping, get_scene_tree, get_property, screenshot) are
     never queued: they need the live editor and fail fast when offline.
 
+Chat channel (v0.5.0, for Muse Floating Assistant (unofficial))
+------------------------------------------------------------------
+A floating chat window over the Godot editor talks to the agent through
+this same server, so WhatsApp / the Muse app need not stay in memory.
+The agent only receives events through its own channels, so during a
+work session it polls this channel (watch mode) and replies here.
+  - POST /chat/messages  {role:"user"|"agent", text, image_base64?,
+                          image_mime?, reply_to?} -> stored message.
+                          Several user messages may be pending at once;
+                          sending never waits for a reply.
+  - GET  /chat/messages?since=<seq> -> messages after seq + status.
+  - GET  /chat/images/<message_id> -> the stored image bytes.
+  - POST /chat/stop      -> cancel pending user messages / generation.
+  - POST /chat/watch     {watching:bool} -> agent watch-session state.
+  - GET  /chat/status    -> watching, pending count, last seq.
+  - POST /chat/pair      {code} -> {server, token}: one-time pairing.
+                          The server prints a short session code and a
+                          musefloating://pair deep link at startup; the
+                          app redeems the code once (10 min expiry) and
+                          then reconnects to the last known server alone.
+                          No repeated manual setup after first run.
+Images are capped (default 3 MB decoded, png/jpeg/webp), stored beside
+the chat log, and every endpoint requires the same Bearer token.
+
 Endpoints (same port):
   - WebSocket: the Godot editor plugin connects as a client with an
     `Authorization: Bearer <token>` handshake header. It auto-reconnects
@@ -60,6 +84,7 @@ import hashlib
 import hmac
 import json
 import os
+import secrets
 import struct
 import sys
 import threading
@@ -75,6 +100,12 @@ QUEUE_FILE = os.environ.get(
     "BRIDGE_QUEUE_FILE",
     os.path.join(os.path.expanduser("~"), ".muse-godot-bridge", "queue.json"))
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+CHAT_FILE = os.environ.get(
+    "BRIDGE_CHAT_FILE",
+    os.path.join(os.path.dirname(QUEUE_FILE) or ".", "chat.json"))
+CHAT_IMAGE_MAX = int(os.environ.get("BRIDGE_CHAT_IMAGE_MAX", str(3 * 1024 * 1024)))
+CHAT_IMAGE_MIMES = {"image/png": ".png", "image/jpeg": ".jpg",
+                    "image/webp": ".webp"}
 
 MUTATING = {"create_scene", "open_scene", "create_script", "attach_script", "add_node", "delete_node", "set_property", "connect_signal",
             "save_scene", "run_scene", "stop_scene"}
@@ -435,6 +466,166 @@ class PluginLink:
         event.set()
 
 
+
+class ChatStore:
+    """Persistent chat channel for Muse Floating Assistant (unofficial).
+
+    Messages: {id, seq, role, text, image, image_mime, reply_to,
+               status, ts}; user status: pending -> answered | cancelled.
+    Several user messages can be pending simultaneously. Stop cancels
+    every pending user message and records a stop marker the polling
+    agent sees, so an in-flight generation can be abandoned.
+    """
+
+    def __init__(self, path):
+        self.path = path
+        self.image_dir = os.path.join(os.path.dirname(path) or ".", "chat-images")
+        self.lock = threading.Lock()
+        self.messages = []
+        self.next_seq = 1
+        self.watching = False
+        self.watch_ts = 0.0
+        self.stop_seq = 0
+        self._load()
+
+    def _load(self):
+        try:
+            with open(self.path, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, ValueError):
+            return
+        self.messages = data.get("messages", [])
+        self.next_seq = int(data.get("next_seq", len(self.messages) + 1))
+        self.stop_seq = int(data.get("stop_seq", 0))
+
+    def _save_locked(self):
+        self.messages = self.messages[-500:]
+        directory = os.path.dirname(self.path)
+        if directory:
+            os.makedirs(directory, exist_ok=True)
+        tmp = self.path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"next_seq": self.next_seq, "stop_seq": self.stop_seq,
+                       "messages": self.messages}, fh)
+        os.replace(tmp, self.path)
+
+    def add(self, role, text, image_b64=None, image_mime=None, reply_to=None):
+        if role not in ("user", "agent"):
+            raise ValueError("role must be user or agent")
+        text = (text or "").strip()
+        if not text and not image_b64:
+            raise ValueError("empty message")
+        if len(text) > 20000:
+            raise ValueError("text too long")
+        msg_id = uuid.uuid4().hex
+        image_name = None
+        if image_b64:
+            if image_mime not in CHAT_IMAGE_MIMES:
+                raise ValueError("image_mime must be png, jpeg or webp")
+            try:
+                raw = base64.b64decode(image_b64, validate=True)
+            except ValueError:
+                raise ValueError("invalid image_base64")
+            if len(raw) > CHAT_IMAGE_MAX:
+                raise ValueError(f"image too large (max {CHAT_IMAGE_MAX} bytes)")
+            os.makedirs(self.image_dir, exist_ok=True)
+            image_name = msg_id + CHAT_IMAGE_MIMES[image_mime]
+            with open(os.path.join(self.image_dir, image_name), "wb") as fh:
+                fh.write(raw)
+        with self.lock:
+            msg = {"id": msg_id, "seq": self.next_seq, "role": role,
+                   "text": text, "image": image_name,
+                   "image_mime": image_mime if image_name else None,
+                   "reply_to": reply_to,
+                   "status": "pending" if role == "user" else "sent",
+                   "ts": time.time()}
+            self.next_seq += 1
+            self.messages.append(msg)
+            if role == "agent" and reply_to:
+                for other in self.messages:
+                    if other["id"] == reply_to and other["status"] == "pending":
+                        other["status"] = "answered"
+            self._save_locked()
+            return dict(msg)
+
+    def since(self, seq):
+        with self.lock:
+            return [dict(m) for m in self.messages if m["seq"] > seq]
+
+    def stop(self):
+        with self.lock:
+            cancelled = 0
+            for msg in self.messages:
+                if msg["role"] == "user" and msg["status"] == "pending":
+                    msg["status"] = "cancelled"
+                    cancelled += 1
+            self.stop_seq = self.next_seq - 1
+            self._save_locked()
+            return {"cancelled": cancelled, "stop_seq": self.stop_seq}
+
+    def set_watching(self, watching):
+        with self.lock:
+            self.watching = bool(watching)
+            self.watch_ts = time.time()
+            return self.status_locked()
+
+    def status_locked(self):
+        return {"watching": self.watching, "watch_ts": self.watch_ts,
+                "pending": sum(1 for m in self.messages
+                               if m["role"] == "user"
+                               and m["status"] == "pending"),
+                "last_seq": self.next_seq - 1, "stop_seq": self.stop_seq}
+
+    def status(self):
+        with self.lock:
+            return self.status_locked()
+
+    def image_path(self, msg_id):
+        with self.lock:
+            for msg in self.messages:
+                if msg["id"] == msg_id and msg["image"]:
+                    return (os.path.join(self.image_dir, msg["image"]),
+                            msg["image_mime"])
+        return None, None
+
+
+CHAT = ChatStore(CHAT_FILE)
+
+
+class Pairing:
+    """One-time dynamic pairing for the floating app.
+
+    At startup the server mints a short code and prints it plus a
+    musefloating://pair?server=...&code=... deep link. The app redeems
+    the code once within 10 minutes and receives the token; afterwards
+    it reconnects to the last known server automatically. The code is
+    the secret for that single exchange: treat the printed link like
+    the token and do not share it.
+    """
+
+    def __init__(self):
+        self.code = secrets.token_hex(4)  # 8 hex chars
+        self.expires = time.time() + 600
+        self.used = False
+        self.lock = threading.Lock()
+
+    def redeem(self, code):
+        with self.lock:
+            if self.used or time.time() > self.expires:
+                return None
+            if not code or not hmac.compare_digest(str(code), self.code):
+                return None
+            self.used = True
+            return {"token": TOKEN, "paired": True}
+
+    def deep_link(self):
+        host = HOST if HOST not in ("0.0.0.0", "::") else "127.0.0.1"
+        return (f"musefloating://pair?server=http://{host}:{PORT}"
+                f"&code={self.code}")
+
+
+PAIRING = Pairing()
+
 LINK = PluginLink()
 
 
@@ -519,7 +710,35 @@ class Handler(BaseHTTPRequestHandler):
         if not token_ok(self._bearer()):
             self._send_json(401, {"error": "bad or missing token"})
             return
-        if self.path == "/queue":
+        path = self.path.split("?", 1)[0]
+        if path == "/chat/status":
+            self._send_json(200, CHAT.status())
+        elif path == "/chat/messages":
+            since = 0
+            if "?" in self.path:
+                for pair in self.path.split("?", 1)[1].split("&"):
+                    if pair.startswith("since="):
+                        try:
+                            since = int(pair[6:])
+                        except ValueError:
+                            since = 0
+            self._send_json(200, {"messages": CHAT.since(since),
+                                  "status": CHAT.status()})
+        elif path.startswith("/chat/images/"):
+            file_path, mime = CHAT.image_path(path[len("/chat/images/"):])
+            if not file_path or not os.path.isfile(file_path):
+                self._send_json(404, {"error": "unknown image"})
+                return
+            with open(file_path, "rb") as fh:
+                body = fh.read()
+            self.send_response(200)
+            self.send_header("Content-Type", mime or "application/octet-stream")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+            self.wfile.write(body)
+        elif self.path == "/queue":
             self._send_json(200, QUEUE.summary())
         elif self.path.startswith("/commands/"):
             entry = QUEUE.get(self.path[len("/commands/"):])
@@ -531,20 +750,48 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(404, {"error": "not found"})
 
     def do_POST(self):
-        if self.path != "/rpc":
+        if self.path not in ("/rpc", "/chat/messages", "/chat/stop",
+                             "/chat/watch", "/chat/pair"):
             self._send_json(404, {"error": "not found"})
             return
-        if not token_ok(self._bearer()):
+        if self.path != "/chat/pair" and not token_ok(self._bearer()):
             self._send_json(401, {"error": "bad or missing token"})
             return
         length = int(self.headers.get("Content-Length") or 0)
-        if length > 5_000_000:
+        if length > 6_000_000:
             self._send_json(413, {"error": "body too large"})
             return
         try:
             rpc = json.loads(self.rfile.read(length) or b"{}")
         except ValueError:
             self._send_json(400, {"error": "invalid JSON"})
+            return
+        if self.path == "/chat/pair":
+            result = PAIRING.redeem(rpc.get("code", ""))
+            if result is None:
+                self._send_json(403, {"error": "pairing code invalid, expired or already used"})
+            else:
+                host = HOST if HOST not in ("0.0.0.0", "::") else "127.0.0.1"
+                result["server"] = f"http://{host}:{PORT}"
+                self._send_json(200, result)
+            return
+        if self.path == "/chat/messages":
+            try:
+                msg = CHAT.add(rpc.get("role", "user"), rpc.get("text", ""),
+                               image_b64=rpc.get("image_base64"),
+                               image_mime=rpc.get("image_mime"),
+                               reply_to=rpc.get("reply_to"))
+                self._send_json(200, {"message": msg, "status": CHAT.status()})
+            except ValueError as exc:
+                self._send_json(400, {"error": str(exc)})
+            return
+        if self.path == "/chat/stop":
+            self._send_json(200, {"stopped": CHAT.stop(),
+                                  "status": CHAT.status()})
+            return
+        if self.path == "/chat/watch":
+            self._send_json(200, {"status": CHAT.set_watching(
+                rpc.get("watching", True))})
             return
         try:
             result = LINK.submit(rpc.get("method", ""), rpc.get("params") or {},
@@ -605,6 +852,11 @@ def main():
     print(f"[bridge] token required; bound to {HOST} only.", flush=True)
     print(f"[bridge] persistent queue: {QUEUE_FILE} "
           f"({QUEUE.pending_count()} pending)", flush=True)
+    print(f"[bridge] chat channel: {CHAT_FILE} "
+          f"(Muse Floating Assistant (unofficial))", flush=True)
+    print(f"[bridge] pairing code (one-time, 10 min): {PAIRING.code}",
+          flush=True)
+    print(f"[bridge] pairing deep link: {PAIRING.deep_link()}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
