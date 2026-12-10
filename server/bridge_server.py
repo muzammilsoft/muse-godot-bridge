@@ -76,7 +76,7 @@ QUEUE_FILE = os.environ.get(
     os.path.join(os.path.expanduser("~"), ".muse-godot-bridge", "queue.json"))
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
-MUTATING = {"create_scene", "open_scene", "add_node", "delete_node", "set_property", "connect_signal",
+MUTATING = {"create_scene", "open_scene", "create_script", "attach_script", "add_node", "delete_node", "set_property", "connect_signal",
             "save_scene", "run_scene", "stop_scene"}
 READONLY = {"ping", "get_scene_tree", "get_property", "screenshot"}
 
