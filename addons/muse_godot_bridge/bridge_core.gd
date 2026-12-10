@@ -31,6 +31,7 @@ var _pending_known := 0          # last pending count reported by server
 var _reconnect_delay := 1.0      # backoff: 1, 2, 4, 8, capped at 10s
 var _reconnect_wait := 0.0
 var _applied_ids: Dictionary = {}   # command_id -> true (persisted)
+var _created_root: Node = null      # scene root created/opened by tools (headless fallback)
 const APPLIED_PATH := "user://muse_bridge_applied.json"
 
 
@@ -174,6 +175,10 @@ func handle_tool(method: String, params: Dictionary) -> Dictionary:
 			return {"pong": true, "engine": Engine.get_version_info().get("string", "")}
 		"get_scene_tree":
 			return _tool_get_scene_tree()
+		"create_scene":
+			return _tool_create_scene(params)
+		"open_scene":
+			return _tool_open_scene(params)
 		"add_node":
 			return _tool_add_node(params)
 		"delete_node":
@@ -197,6 +202,10 @@ func handle_tool(method: String, params: Dictionary) -> Dictionary:
 
 
 func _root() -> Node:
+	# A scene created/opened by the tools wins (headless); in the editor
+	# _created_root stays null and the edited scene root is used.
+	if _created_root != null:
+		return _created_root
 	if root_provider.is_valid():
 		return root_provider.call()
 	return null
@@ -228,6 +237,79 @@ func _tool_get_scene_tree() -> Dictionary:
 	if root == null:
 		return {"error": "no scene open"}
 	return {"tree": _node_info(root, root)}
+
+
+func _valid_scene_path(path: String) -> bool:
+	return path.begins_with("res://") and path.ends_with(".tscn") \
+		and not path.contains("..")
+
+
+func _ensure_parent_dir(path: String) -> void:
+	var dir := path.get_base_dir()
+	if dir != "" and dir != "res://":
+		DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(dir))
+
+
+func _tool_create_scene(params: Dictionary) -> Dictionary:
+	# Create a brand-new scene, open it in the editor, and save it.
+	# Params: root_type (default "Node2D"), root_name (default "Main"),
+	# path (default "res://agent_scene.tscn"), overwrite (default false:
+	# an existing file is opened instead of clobbered).
+	var root_type := str(params.get("root_type", "Node2D"))
+	var root_name := str(params.get("root_name", "Main"))
+	var path := str(params.get("path", "res://agent_scene.tscn"))
+	var overwrite := bool(params.get("overwrite", false))
+	if not _valid_scene_path(path):
+		return {"error": "path must be res://....tscn: " + path}
+	if not ClassDB.class_exists(root_type) or not ClassDB.can_instantiate(root_type):
+		return {"error": "cannot instantiate type: " + root_type}
+	if FileAccess.file_exists(path) and not overwrite:
+		var opened := _tool_open_scene({"path": path})
+		if not opened.has("error"):
+			opened["already"] = true
+		return opened
+	var node: Object = ClassDB.instantiate(root_type)
+	if not (node is Node):
+		return {"error": "type is not a Node: " + root_type}
+	node.name = root_name
+	_ensure_parent_dir(path)
+	var packed := PackedScene.new()
+	var err := packed.pack(node)
+	if err != OK:
+		node.free()
+		return {"error": "pack failed: %d" % err}
+	err = ResourceSaver.save(packed, path)
+	if err != OK:
+		node.free()
+		return {"error": "save failed: %d" % err}
+	if editor_interface != null:
+		editor_interface.open_scene_from_path(path)
+		_created_root = null
+		node.free()
+	else:
+		# Headless: keep the created root so following tools edit it.
+		node.scene_file_path = path
+		_created_root = node
+	return {"created": true, "path": path, "root_name": root_name,
+		"root_type": root_type, "opened": editor_interface != null}
+
+
+func _tool_open_scene(params: Dictionary) -> Dictionary:
+	var path := str(params.get("path", ""))
+	if not _valid_scene_path(path):
+		return {"error": "path must be res://....tscn: " + path}
+	if not FileAccess.file_exists(path):
+		return {"error": "scene file not found: " + path}
+	if editor_interface != null:
+		editor_interface.open_scene_from_path(path)
+		_created_root = null
+		return {"opened": true, "path": path}
+	var packed := load(path) as PackedScene
+	if packed == null:
+		return {"error": "cannot load scene: " + path}
+	_created_root = packed.instantiate()
+	return {"opened": true, "path": path,
+		"root_name": _created_root.name, "root_type": _created_root.get_class()}
 
 
 func _tool_add_node(params: Dictionary) -> Dictionary:
