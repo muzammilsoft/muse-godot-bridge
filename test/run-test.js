@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /*
  * End-to-end headless test:
- *   1. start bridge-server.js on a test port with a test token
+ *   1. start bridge_server.py on a test port with a test token
  *   2. copy the addon into test/test_project and run Godot headless
  *      (GODOT_BIN env, default "godot")
  *   3. drive tools over HTTP /rpc: ping, get_scene_tree, add_node,
@@ -44,7 +44,8 @@ async function rpc(method, params, token = TOKEN) {
   fs.rmSync(savedPath, { force: true });
 
   const server = spawn('python3', [path.join(ROOT, 'server', 'bridge_server.py')], {
-    env: { ...process.env, BRIDGE_PORT: String(PORT), BRIDGE_TOKEN: TOKEN },
+    env: { ...process.env, BRIDGE_PORT: String(PORT), BRIDGE_TOKEN: TOKEN,
+      BRIDGE_QUEUE_FILE: path.join(__dirname, '.tmp-queue.json') },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   server.stdout.on('data', (d) => process.stdout.write('[server] ' + d));
