@@ -10,10 +10,11 @@ Every edit is undoable with Ctrl+Z.
 ## المعمارية / Architecture
 
 ```
-Agent (Muse) --MCP stdio or HTTP JSON-RPC--> Python bridge server (Termux)
+Agent (Muse) --direct: localhost / LAN / temporary tunnel + token-->
+  agent queue (persistent) --> Python bridge server (Termux, persistent queue)
                                                     |  WebSocket, localhost + token
                                                     v
-                                          Godot editor plugin (GDScript)
+                                          Godot editor plugin (GDScript, auto-reconnect)
                                                     |
                                                     v
                                           Open scene (undoable edits)
@@ -24,6 +25,8 @@ Agent (Muse) --MCP stdio or HTTP JSON-RPC--> Python bridge server (Termux)
 - `server/bridge_server.py` — خادم بايثون بمكتبة قياسية فقط، صفر اعتمادات.
   Python server, standard library only, zero dependencies.
 - `server/mcp_server.py` — غلاف MCP لأي عميل MCP. MCP stdio wrapper.
+- `server/agent_client.py` — عميل الوكيل مع قائمة انتظار دائمة عنده.
+  Agent-side client with its own persistent command queue.
 
 ## لماذا بايثون لا Node؟ / Why Python, not Node?
 
@@ -36,6 +39,50 @@ Deliberate choice: AI agents write and debug Python far more reliably
 than Node, and on a phone in Termux Python is a single
 `pkg install python` — no `npm install`, no `node_modules`, no native
 builds that can fail on Android. The whole server is one stdlib file.
+
+## التوصيل المباشر والمزامنة عند الانقطاع / Direct connection & offline sync
+
+الوكيل يتصل مباشرة بخادم الهاتف أثناء جلسة العمل، والرمز مطلوب دائماً.
+القناة واحدة من ثلاث، بترتيب الأفضلية:
+
+1. **نفق مؤقت** تشغله وقت الجلسة وتغلقه بعدها (الأسهل عن بعد):
+   في Termux بجانب الخادم شغّل نفقاً مثل
+   `cloudflared tunnel --url http://127.0.0.1:8765`
+   فيعطيك رابطاً مؤقتاً؛ ضعه عند الوكيل في `BRIDGE_URL` مع الرمز نفسه.
+   أغلق النفق عند انتهاء الجلسة، فلا يبقى باب مفتوحاً أبداً.
+2. **نفس شبكة الواي فاي**: `BRIDGE_HOST=0.0.0.0` والوكيل يتصل بعنوان
+   الهاتف على الشبكة المحلية. للشبكة الموثوقة فقط، والرمز يبقى مطلوباً.
+3. **محلياً** على الجهاز نفسه: `127.0.0.1` كما هو افتراضياً.
+
+من يملك الرابط والرمز يتحكم في محررك، فعاملهما ككلمة سر: لا تنشرهما،
+وأغلق النفق بعد الجلسة.
+
+### إن انقطع الاتصال
+
+- الوكيل يواصل العمل في بيئته: كل أمر معدِّل يكتب أولاً في قائمة انتظار
+  دائمة عند الوكيل (`agent_client.py`) بمعرف فريد، ثم يرسل بالترتيب.
+- الخادم على الهاتف له قائمة انتظار دائمة أيضاً: إن كانت الإضافة غير
+  متصلة قبل الأوامر ورتبها، وعند عودة الإضافة طبّقها بالترتيب.
+- الإضافة تعيد الاتصال تلقائياً بتراجع تدريجي، ولوحتها تظهر الحالة:
+  متصل، أو تتم المزامنة مع عدد المنتظر، أو منقطع مع عدد المنتظر.
+- كل أمر يقرّ باستلامه وتطبيقه، ولا يطبق مرتين أبداً: المعرف الفريد
+  يفحص عند الخادم وعند الإضافة، فإعادة الإرسال بعد ضياع الإقرار آمنة.
+- قاعدة التعارض بسيطة وموثقة: التطبيق بترتيب القائمة، وللخصائص آخر
+  كتابة تفوز، والإضافة والحذف آمنان عند التكرار بمعرفات لا تتكرر.
+- الأدوات القارئة فقط (الشجرة، خاصية، لقطة) لا تنتظر: تحتاج المحرر
+  الحي وتفشل فوراً عند الانقطاع بدل إعطاء معلومة قديمة.
+
+The agent connects directly to the phone server during the work session,
+token always required: a temporary tunnel you start for the session and
+close afterwards (preferred remotely), the same trusted Wi-Fi LAN, or
+localhost. Whoever holds URL + token controls your editor — treat them
+as a password and close the tunnel after the session. On disconnection
+the agent keeps working: mutating commands persist in the agent queue
+(agent_client.py) and in the server queue, each with a unique id, apply
+in order on reconnect, are acknowledged, and are never applied twice
+(dedupe on both server and plugin). Conflict rule: queue order, last
+write wins for properties, idempotent add/delete. Read-only tools are
+never queued.
 
 ## الأدوات / Tools
 
@@ -69,20 +116,26 @@ access use a secure tunnel you control, token still required.
 
 ```
 GODOT_BIN=/path/to/godot node test/run-test.js
+GODOT_BIN=/path/to/godot python3 test/run-sync-test.py
 ```
 
-يشغل الخادم ومشروع Godot تجريبياً دون شاشة ويتحقق من: الاتصال، رفض رمز
-خاطئ، قراءة الشجرة، إضافة عقدة، تعديل خاصية، ربط إشارة، حفظ المشهد
-والتحقق من محتوى ملف `.tscn`، وحذف عقدة.
+الأول يشغل الخادم ومشروع Godot تجريبياً دون شاشة ويتحقق من الأدوات كلها.
+الثاني يحاكي الانقطاعين الحقيقيين: أوامر تتراكم والإضافة غائبة ثم تطبق
+بالترتيب مرة واحدة عند اتصالها، وإعادة إرسال معرف مطبق لا تكرر العقدة،
+ثم الخادم نفسه يسقط فيواصل الوكيل في قائمته، وعند عودة الخادم تعيد
+الإضافة الاتصال وحدها وتتم المزامنة.
 
 ## الحالة / Status
 
-v0.1.0 — مختبر دون شاشة على Godot 4.7.2 (الخادم والإضافة والأدوات)،
-وتحميل الإضافة داخل المحرر متحقق منه. الربط الحي على هاتف حقيقي خطوة
-تحقق عند المستخدم.
+v0.2.0 — توصيل مباشر ومزامنة عند الانقطاع بقائمتي انتظار دائمتين وإقرار
+لكل أمر وإعادة اتصال تلقائية. مختبر دون شاشة على Godot 4.7.2: اختبار
+الأدوات واختبار الانقطاع والمزامنة كلاهما ناجح. الربط الحي عبر نفق على
+هاتف حقيقي خطوة تحقق عند المستخدم.
 
-Tested headlessly on Godot 4.7.2; plugin loading inside the editor
-verified. Live connection on a real phone is the user's verification step.
+v0.2.0 — direct connection + offline sync with persistent queues on both
+sides, per-command acks, auto-reconnect. Headless Godot 4.7.2 tool and
+sync tests pass. Live tunnel connection on a real phone is the user's
+verification step.
 
 ## الرخصة / License
 
