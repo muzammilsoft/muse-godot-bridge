@@ -1,0 +1,18 @@
+; Engine configuration file.
+; Muse-Godot Bridge headless test project.
+
+config_version=5
+
+[application]
+
+config/name="BridgeTest"
+run/main_scene="res://main.tscn"
+config/features=PackedStringArray("4.7", "GL Compatibility")
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"
+
+[editor_plugins]
+
+enabled=PackedStringArray("res://addons/muse_godot_bridge/plugin.cfg")

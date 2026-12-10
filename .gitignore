@@ -1,0 +1,6 @@
+.godot/
+__pycache__/
+*.pyc
+test/test_project/addons/
+test/test_project/saved_test.tscn
+test/test_project/.godot/
