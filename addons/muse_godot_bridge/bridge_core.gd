@@ -1,9 +1,17 @@
 class_name MuseBridgeCore
 extends Node
 ## Core logic of the Muse-Godot Bridge.
-## Connects as a WebSocket client to the local Node.js bridge server and
+## Connects as a WebSocket client to the local Python bridge server and
 ## executes JSON-RPC style tool calls against the edited scene.
 ## Kept separate from the EditorPlugin so it can be tested headlessly.
+##
+## Offline sync (v0.2.0): auto-reconnects with backoff while the user
+## wants the connection. Queued commands arrive in order after reconnect;
+## each carries a unique command_id. Applied ids are persisted in
+## user://muse_bridge_applied.json, so a command whose ack was lost is
+## acknowledged again WITHOUT being applied twice (exactly-once effect).
+## Status text reports: connected / syncing (n pending) /
+## disconnected (n pending, last known) / reconnecting.
 
 signal status_changed(text: String)
 
@@ -19,44 +27,97 @@ var editor_interface: Object = null
 var _peer := WebSocketPeer.new()
 var _connected := false
 var _want_connect := false
+var _pending_known := 0          # last pending count reported by server
+var _reconnect_delay := 1.0      # backoff: 1, 2, 4, 8, capped at 10s
+var _reconnect_wait := 0.0
+var _applied_ids: Dictionary = {}   # command_id -> true (persisted)
+const APPLIED_PATH := "user://muse_bridge_applied.json"
+
+
+func _ready() -> void:
+	_load_applied()
 
 
 func connect_bridge(p_url: String, p_token: String) -> void:
 	url = p_url
 	token = p_token
 	_want_connect = true
+	_reconnect_delay = 1.0
+	_reconnect_wait = 0.0
+	_start_connect()
+
+
+func _start_connect() -> void:
+	_peer = WebSocketPeer.new()
 	if token != "":
 		_peer.handshake_headers = PackedStringArray(["Authorization: Bearer " + token])
 	var err := _peer.connect_to_url(url)
 	if err != OK:
-		status_changed.emit("connect error: %s" % err)
+		_schedule_reconnect("connect error: %s" % err)
 
 
 func disconnect_bridge() -> void:
 	_want_connect = false
 	_peer.close()
 	_connected = false
-	status_changed.emit("disconnected")
+	status_changed.emit("disconnected (%d pending)" % _pending_known)
 
 
-func _process(_delta: float) -> void:
+func _schedule_reconnect(reason: String) -> void:
+	_connected = false
+	_reconnect_wait = _reconnect_delay
+	_reconnect_delay = minf(_reconnect_delay * 2.0, 10.0)
+	status_changed.emit("disconnected (%d pending) - %s; reconnecting in %ds"
+		% [_pending_known, reason, int(_reconnect_wait)])
+
+
+func _process(delta: float) -> void:
 	if not _want_connect:
+		return
+	if _reconnect_wait > 0.0:
+		_reconnect_wait -= delta
+		if _reconnect_wait <= 0.0:
+			_start_connect()
 		return
 	_peer.poll()
 	var state := _peer.get_ready_state()
 	if state == WebSocketPeer.STATE_OPEN:
 		if not _connected:
 			_connected = true
-			status_changed.emit("connected")
+			_reconnect_delay = 1.0
+			status_changed.emit("connected (%d pending)" % _pending_known)
 			_send({"jsonrpc": "2.0", "method": "bridge.hello",
-				"params": {"role": "godot-plugin", "engine": Engine.get_version_info().get("string", "")}})
+				"params": {"role": "godot-plugin",
+					"engine": Engine.get_version_info().get("string", ""),
+					"applied_count": _applied_ids.size()}})
 		while _peer.get_available_packet_count() > 0:
 			var pkt := _peer.get_packet()
 			_handle_packet(pkt.get_string_from_utf8())
 	elif state == WebSocketPeer.STATE_CLOSED:
-		if _connected:
-			_connected = false
-			status_changed.emit("connection closed (code %d)" % _peer.get_close_code())
+		_schedule_reconnect("connection closed (code %d)" % _peer.get_close_code())
+
+
+func _load_applied() -> void:
+	if FileAccess.file_exists(APPLIED_PATH):
+		var parsed: Variant = JSON.parse_string(
+			FileAccess.get_file_as_string(APPLIED_PATH))
+		if typeof(parsed) == TYPE_ARRAY:
+			for cid in parsed:
+				_applied_ids[str(cid)] = true
+
+
+func _save_applied() -> void:
+	# Keep the most recent 1000 ids; older duplicates are then only
+	# guarded by the server-side dedupe and idempotent tools.
+	var ids := _applied_ids.keys()
+	if ids.size() > 1000:
+		ids = ids.slice(ids.size() - 1000)
+		_applied_ids.clear()
+		for cid in ids:
+			_applied_ids[cid] = true
+	var fh := FileAccess.open(APPLIED_PATH, FileAccess.WRITE)
+	if fh != null:
+		fh.store_string(JSON.stringify(ids))
 
 
 func _send(obj: Dictionary) -> void:
@@ -72,13 +133,37 @@ func _handle_packet(text: String) -> void:
 	var id: Variant = req.get("id", null)
 	var method := str(req.get("method", ""))
 	var params: Dictionary = req.get("params", {})
+	if method == "bridge.status":
+		_pending_known = int(params.get("pending", 0))
+		if str(params.get("state", "")) == "syncing" or _pending_known > 0:
+			status_changed.emit("syncing (%d pending)" % _pending_known)
+		else:
+			status_changed.emit("connected")
+		return
+	var command_id := str(req.get("command_id", ""))
+	if command_id != "" and _applied_ids.has(command_id):
+		# Ack was lost and the server resent: acknowledge again,
+		# do NOT apply twice.
+		_send({"jsonrpc": "2.0", "id": id, "command_id": command_id,
+			"result": {"duplicate": true, "applied": true}})
+		return
 	var result := handle_tool(method, params)
+	if command_id != "" and not result.has("error"):
+		_applied_ids[command_id] = true
+		_save_applied()
+		_pending_known = maxi(_pending_known - 1, 0)
 	if id != null:
 		if result.has("error"):
-			_send({"jsonrpc": "2.0", "id": id,
-				"error": {"code": -32000, "message": str(result["error"])}})
+			var err_msg := {"jsonrpc": "2.0", "id": id,
+				"error": {"code": -32000, "message": str(result["error"])}}
+			if command_id != "":
+				err_msg["command_id"] = command_id
+			_send(err_msg)
 		else:
-			_send({"jsonrpc": "2.0", "id": id, "result": result})
+			var ok_msg := {"jsonrpc": "2.0", "id": id, "result": result}
+			if command_id != "":
+				ok_msg["command_id"] = command_id
+			_send(ok_msg)
 
 
 # ---------------------------------------------------------------- tools
@@ -157,6 +242,15 @@ func _tool_add_node(params: Dictionary) -> Dictionary:
 		return {"error": "type is not a Node: " + type}
 	var root := _root()
 	node.name = str(params.get("name", type))
+	# Idempotent add: same parent + same name + same type = already applied.
+	var existing := parent.get_node_or_null(NodePath(node.name))
+	if existing != null and existing.get_class() == type:
+		node.free()
+		var props0: Dictionary = params.get("properties", {})
+		for key0 in props0:
+			existing.set(key0, _from_json(props0[key0]))
+		return {"path": str(root.get_path_to(existing)), "name": existing.name,
+			"type": type, "already": true}
 	if undo_manager != null:
 		undo_manager.create_action("Muse: add " + node.name)
 		undo_manager.add_do_method(parent, "add_child", node)
@@ -176,7 +270,8 @@ func _tool_add_node(params: Dictionary) -> Dictionary:
 func _tool_delete_node(params: Dictionary) -> Dictionary:
 	var node := _find(str(params.get("path", "")))
 	if node == null:
-		return {"error": "node not found: " + str(params.get("path", ""))}
+		# Idempotent delete: already gone is success, not an error.
+		return {"deleted": str(params.get("path", "")), "already": true}
 	if node == _root():
 		return {"error": "refusing to delete scene root"}
 	var parent := node.get_parent()
