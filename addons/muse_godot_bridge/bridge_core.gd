@@ -179,6 +179,10 @@ func handle_tool(method: String, params: Dictionary) -> Dictionary:
 			return _tool_create_scene(params)
 		"open_scene":
 			return _tool_open_scene(params)
+		"create_script":
+			return _tool_create_script(params)
+		"attach_script":
+			return _tool_attach_script(params)
 		"add_node":
 			return _tool_add_node(params)
 		"delete_node":
@@ -310,6 +314,72 @@ func _tool_open_scene(params: Dictionary) -> Dictionary:
 	_created_root = packed.instantiate()
 	return {"opened": true, "path": path,
 		"root_name": _created_root.name, "root_type": _created_root.get_class()}
+
+
+func _valid_script_path(path: String) -> bool:
+	return path.begins_with("res://") and path.ends_with(".gd") \
+		and not path.contains("..")
+
+
+func _tool_create_script(params: Dictionary) -> Dictionary:
+	# Write a GDScript file inside the project and reload it.
+	# Params: path (res://....gd, required), content (required string).
+	# Overwrites an existing file with the same content idempotently,
+	# so a resent sync command is harmless.
+	var path := str(params.get("path", ""))
+	if not _valid_script_path(path):
+		return {"error": "path must be res://....gd: " + path}
+	if not params.has("content"):
+		return {"error": "content is required"}
+	var content := str(params.get("content", ""))
+	_ensure_parent_dir(path)
+	var fh := FileAccess.open(path, FileAccess.WRITE)
+	if fh == null:
+		return {"error": "cannot write script: %s (error %d)"
+			% [path, FileAccess.get_open_error()]}
+	fh.store_string(content)
+	fh.close()
+	# Reload in the editor / resource cache so attach_script and the
+	# script editor see the new content immediately.
+	if editor_interface != null:
+		var fs: Object = editor_interface.get_resource_filesystem()
+		if fs != null:
+			fs.scan()
+	var loaded: Resource = ResourceLoader.load(path, "GDScript",
+		ResourceLoader.CACHE_MODE_REPLACE)
+	return {"created": true, "path": path,
+		"bytes": content.to_utf8_buffer().size(),
+		"reloaded": loaded != null}
+
+
+func _tool_attach_script(params: Dictionary) -> Dictionary:
+	# Attach an existing GDScript to a node in the open scene.
+	# Params: path (node path, "." for root), script_path (res://....gd).
+	var script_path := str(params.get("script_path", ""))
+	if not _valid_script_path(script_path):
+		return {"error": "script_path must be res://....gd: " + script_path}
+	if not FileAccess.file_exists(script_path):
+		return {"error": "script file not found: " + script_path}
+	var node := _find(str(params.get("path", ".")))
+	if node == null:
+		return {"error": "node not found: " + str(params.get("path", "."))}
+	var script: Resource = ResourceLoader.load(script_path, "GDScript",
+		ResourceLoader.CACHE_MODE_REPLACE)
+	if script == null:
+		return {"error": "cannot load script: " + script_path}
+	var old_script: Variant = node.get_script()
+	if old_script == script:
+		return {"attached": true, "already": true,
+			"path": str(params.get("path", ".")), "script_path": script_path}
+	if undo_manager != null:
+		undo_manager.create_action("Muse: attach script " + script_path.get_file())
+		undo_manager.add_do_property(node, "script", script)
+		undo_manager.add_undo_property(node, "script", old_script)
+		undo_manager.commit_action()
+	else:
+		node.set_script(script)
+	return {"attached": true, "path": str(params.get("path", ".")),
+		"script_path": script_path}
 
 
 func _tool_add_node(params: Dictionary) -> Dictionary:
