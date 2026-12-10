@@ -16,7 +16,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
-import android.widget.Button
+import android.widget.ImageButton
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -43,6 +43,37 @@ class FloatingService : Service() {
     private val seenIds = HashSet<String>()
     private val handler = Handler(Looper.getMainLooper())
     private var polling = false
+    // Dynamic scaling: every text/icon registers its base size at the
+    // reference panel width (320dp); resizing rescales ALL of them,
+    // down to tiny text, instead of keeping fixed sizes.
+    private val scalableText = mutableListOf<Pair<TextView, Float>>()
+    private val scalableIcons = mutableListOf<ImageButton>()
+    private var uiScale = 1f
+
+    private fun regText(v: TextView, baseSp: Float): TextView {
+        scalableText.add(v to baseSp); v.textSize = baseSp * uiScale; return v
+    }
+    private fun applyUiScale(panelWidthPx: Int) {
+        uiScale = (panelWidthPx / dp(320).toFloat()).coerceIn(0.4f, 1.4f)
+        for ((v, base) in scalableText) v.textSize = base * uiScale
+        val iconPx = dp((40 * uiScale).toInt().coerceAtLeast(18))
+        for (b in scalableIcons) {
+            b.layoutParams = LinearLayout.LayoutParams(iconPx, iconPx)
+            val pad = dp((8 * uiScale).toInt().coerceAtLeast(3))
+            b.setPadding(pad, pad, pad, pad)
+        }
+    }
+    private fun iconButton(res: Int, desc: String, action: () -> Unit): ImageButton {
+        val b = ImageButton(this).apply {
+            setImageResource(res); contentDescription = desc
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#14508C")); cornerRadius = dp(10).toFloat()
+            }
+            scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+            setOnClickListener { action() }
+        }
+        scalableIcons.add(b); return b
+    }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
@@ -124,6 +155,7 @@ class FloatingService : Service() {
     private fun hidePanel() {
         panel?.let { wm.removeView(it) }
         panel = null; messagesBox = null; scroll = null
+        scalableText.clear(); scalableIcons.clear()
     }
 
     private fun showPanel() {
@@ -146,16 +178,14 @@ class FloatingService : Service() {
         val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val title = TextView(this).apply {
             text = "Muse Floating Assistant (unofficial)"
-            setTextColor(Color.WHITE); textSize = 13f
+            setTextColor(Color.WHITE)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         statusView = TextView(this).apply {
-            text = "…"; setTextColor(Color.parseColor("#8FD0FF")); textSize = 12f
+            text = "…"; setTextColor(Color.parseColor("#8FD0FF"))
         }
-        val collapse = Button(this).apply {
-            text = "طي"; textSize = 12f
-            setOnClickListener { hidePanel() }
-        }
+val collapse = iconButton(R.drawable.ic_collapse, "طي") { hidePanel() }
+        regText(title, 13f); regText(statusView!!, 12f)
         header.addView(title); header.addView(statusView); header.addView(collapse)
         var downX = 0f; var downY = 0f; var startX = 0; var startY = 0
         header.setOnTouchListener { _, e ->
@@ -192,11 +222,10 @@ class FloatingService : Service() {
             setHintTextColor(Color.parseColor("#9DB8D8"))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
-        val send = Button(this).apply {
-            text = "إرسال"
-            setOnClickListener {
+        regText(input, 15f)
+        val send = iconButton(R.drawable.ic_send, "إرسال") {
                 val text = input.text.toString().trim()
-                if (text.isEmpty()) return@setOnClickListener
+                if (text.isEmpty()) return@iconButton
                 input.setText("")  // send several in a row; never wait for a reply
                 ChatClient.sendText(this@FloatingService, text) { ok, info ->
                     handler.post {
@@ -205,18 +234,12 @@ class FloatingService : Service() {
                         pollNow()
                     }
                 }
-            }
         }
-        val image = Button(this).apply {
-            text = "صورة"
-            setOnClickListener {
-                startActivity(Intent(this@FloatingService, PickerActivity::class.java)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            }
+        val image = iconButton(R.drawable.ic_image, "صورة") {
+            startActivity(Intent(this@FloatingService, PickerActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }
-        val stop = Button(this).apply {
-            text = "إيقاف"
-            setOnClickListener {
+        val stop = iconButton(R.drawable.ic_stop, "إيقاف") {
                 ChatClient.stop(this@FloatingService) { ok ->
                     handler.post {
                         Toast.makeText(this@FloatingService,
@@ -225,7 +248,6 @@ class FloatingService : Service() {
                         pollNow()
                     }
                 }
-            }
         }
         inputRow.addView(input); inputRow.addView(send)
         inputRow.addView(image); inputRow.addView(stop)
@@ -233,8 +255,8 @@ class FloatingService : Service() {
 
         // Resize handle: drag to resize, unlike fixed Messenger heads.
         val handle = TextView(this).apply {
-            text = "⤡ اسحب لتغيير الحجم"; setTextColor(Color.parseColor("#8FD0FF"))
-            textSize = 12f; gravity = Gravity.END
+            text = "⤡"; setTextColor(Color.parseColor("#8FD0FF"))
+            gravity = Gravity.END
         }
         var rDownX = 0f; var rDownY = 0f; var rStartW = 0; var rStartH = 0
         handle.setOnTouchListener { _, e ->
@@ -244,9 +266,9 @@ class FloatingService : Service() {
                     rStartW = panelParams.width; rStartH = panelParams.height; true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    panelParams.width = maxOf(dp(240), rStartW + (e.rawX - rDownX).toInt())
-                    panelParams.height = maxOf(dp(280), rStartH + (e.rawY - rDownY).toInt())
-                    wm.updateViewLayout(root, panelParams); true
+                    panelParams.width = maxOf(dp(150), rStartW + (e.rawX - rDownX).toInt())
+                    panelParams.height = maxOf(dp(180), rStartH + (e.rawY - rDownY).toInt())
+                    wm.updateViewLayout(root, panelParams); applyUiScale(panelParams.width); true
                 }
                 MotionEvent.ACTION_UP -> {
                     prefs.edit().putInt("panel_w", panelParams.width)
@@ -255,7 +277,9 @@ class FloatingService : Service() {
                 else -> false
             }
         }
+        regText(handle, 14f)
         root.addView(handle)
+        applyUiScale(width)
 
         panel = root
         wm.addView(root, panelParams)
@@ -274,7 +298,7 @@ class FloatingService : Service() {
         val label = TextView(this).apply {
             this.text = (if (hasImage) "🖼 " else "") + text +
                 if (status == "cancelled") " (أُلغي)" else ""
-            setTextColor(Color.WHITE); textSize = 14f
+            setTextColor(Color.WHITE)
             setPadding(dp(10), dp(6), dp(10), dp(6))
             background = GradientDrawable().apply {
                 setColor(Color.parseColor(if (mine) "#14508C" else "#1B3A63"))
@@ -287,6 +311,7 @@ class FloatingService : Service() {
                 setMargins(dp(4), dp(3), dp(4), dp(3))
             }
         }
+regText(label, 14f)
         box.addView(label)
         scroll?.post { scroll?.fullScroll(View.FOCUS_DOWN) }
     }
