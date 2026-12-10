@@ -40,7 +40,7 @@ QUEUE_FILE = os.environ.get(
     "BRIDGE_AGENT_QUEUE",
     os.path.join(os.path.expanduser("~"), ".muse-godot-bridge",
                  "agent-queue.json"))
-MUTATING = {"add_node", "delete_node", "set_property", "connect_signal",
+MUTATING = {"create_scene", "open_scene", "add_node", "delete_node", "set_property", "connect_signal",
             "save_scene", "run_scene", "stop_scene"}
 
 
