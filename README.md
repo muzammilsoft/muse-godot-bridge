@@ -86,7 +86,7 @@ never queued.
 
 ## الأدوات / Tools
 
-`ping` · `get_scene_tree` · `create_scene` · `open_scene` · `add_node` · `delete_node` · `set_property` ·
+`ping` · `get_scene_tree` · `create_scene` · `open_scene` · `create_script` · `attach_script` · `add_node` · `delete_node` · `set_property` ·
 `get_property` · `connect_signal` · `save_scene` · `run_scene` ·
 `stop_scene` · `screenshot` (best effort)
 
@@ -117,6 +117,8 @@ access use a secure tunnel you control, token still required.
 ```
 GODOT_BIN=/path/to/godot node test/run-test.js
 GODOT_BIN=/path/to/godot python3 test/run-sync-test.py
+GODOT_BIN=/path/to/godot python3 test/run-create-scene-test.py
+GODOT_BIN=/path/to/godot python3 test/run-script-test.py
 ```
 
 الأول يشغل الخادم ومشروع Godot تجريبياً دون شاشة ويتحقق من الأدوات كلها.
@@ -150,3 +152,14 @@ v0.3.0 — `create_scene` and `open_scene` tools: the agent creates a new
 scene with a chosen root type, opens it in the editor and saves it to a
 `res://` path, or opens an existing scene by path, so work no longer
 stalls on "no scene open".
+
+v0.4.0 — أداتا `create_script` و`attach_script`: الوكيل يكتب ملف
+GDScript داخل المشروع (`res://....gd` فقط) ويعيد تحميله في المحرر،
+ويرفقه بعقدة في المشهد المفتوح عبر نظام التراجع، فصارت الحركة والقفز
+ممكنين من الوكيل مباشرة. الأداتان ضمن أوامر المزامنة عند الانقطاع.
+
+v0.4.0 — `create_script` and `attach_script` tools: the agent writes a
+GDScript file inside the project (`res://....gd` only), reloads it in
+the editor, and attaches it to a node in the open scene through the
+undo system, so movement and jumping are now agent-buildable. Both
+tools are mutating sync commands.
