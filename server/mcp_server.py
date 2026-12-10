@@ -42,6 +42,21 @@ TOOLS = [
      "description": "Open an existing scene file in the editor by res:// path.",
      "inputSchema": {"type": "object", "properties": {
          "path": {"type": "string"}}, "required": ["path"]}},
+    {"name": "create_script",
+     "description": "Write a GDScript file (res://....gd) with the given "
+                    "content and reload it in the editor.",
+     "inputSchema": {"type": "object", "properties": {
+         "path": {"type": "string", "description": "res://....gd"},
+         "content": {"type": "string", "description": "Full GDScript source"}},
+         "required": ["path", "content"]}},
+    {"name": "attach_script",
+     "description": "Attach an existing GDScript to a node in the open "
+                    "scene. Undoable with Ctrl+Z.",
+     "inputSchema": {"type": "object", "properties": {
+         "path": {"type": "string",
+                  "description": 'Node path relative to scene root, "." for root'},
+         "script_path": {"type": "string", "description": "res://....gd"}},
+         "required": ["path", "script_path"]}},
     {"name": "add_node",
      "description": "Add a node to the open scene. Undoable with Ctrl+Z.",
      "inputSchema": {"type": "object", "properties": {
@@ -121,7 +136,7 @@ def main():
                 reply({"protocolVersion": "2024-11-05",
                        "capabilities": {"tools": {}},
                        "serverInfo": {"name": "muse-godot-bridge",
-                                      "version": "0.3.0"}})
+                                      "version": "0.4.0"}})
             elif method == "notifications/initialized":
                 pass
             elif method == "tools/list":
