@@ -90,8 +90,18 @@ func _enter_tree() -> void:
 	add_control_to_dock(DOCK_SLOT_RIGHT_UL, _dock)
 	_http = HTTPRequest.new()
 	add_child(_http)
+	# Restore last connection and auto-connect, so reopening the
+	# project needs no manual Connect press.
+	var es := EditorInterface.get_editor_settings()
+	if es.has_setting("muse_bridge/url"):
+		_url_edit.text = str(es.get_setting("muse_bridge/url"))
+	if es.has_setting("muse_bridge/token"):
+		_token_edit.text = str(es.get_setting("muse_bridge/token"))
+	if _token_edit.text.strip_edges() != "":
+		_on_toggle.call_deferred()
+	print("[Muse Bridge] addon v0.6.0 loaded")
 	var timer := Timer.new()
-	timer.wait_time = 2.0
+	timer.wait_time = 0.5
 	timer.autostart = true
 	timer.timeout.connect(_chat_poll)
 	add_child(timer)
@@ -122,6 +132,9 @@ func _on_toggle() -> void:
 	_on = not _on
 	if _on:
 		_status.text = "Status: connecting..."
+		var es := EditorInterface.get_editor_settings()
+		es.set_setting("muse_bridge/url", _url_edit.text.strip_edges())
+		es.set_setting("muse_bridge/token", _token_edit.text.strip_edges())
 		_core.connect_bridge(_url_edit.text.strip_edges(), _token_edit.text.strip_edges())
 	else:
 		_core.disconnect_bridge()
@@ -320,6 +333,9 @@ func _chat_send_image(path: String) -> void:
 # ------------------------------------------------- automatic error capture
 
 func _on_error_captured(text: String, _is_error: bool) -> void:
+	# Driver/editor noise never reaches the agent or the chat.
+	if "vulkan" in text.to_lower() or "fence_wait" in text or "window_placement" in text:
+		return
 	# Dedupe identical errors and cap forwarding at 10 per minute so a
 	# broken scene cannot flood the chat; every error still shows here.
 	var now := int(Time.get_unix_time_from_system())
