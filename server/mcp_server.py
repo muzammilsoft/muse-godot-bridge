@@ -120,6 +120,13 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {
          "from": {"type": "string"}, "to": {"type": "string"}},
          "required": ["from", "to"]}},
+    {"name": "download_asset",
+     "description": "Download an asset/plugin from a URL into res:// "
+                    "(unzip=true extracts a zip into the path directory).",
+     "inputSchema": {"type": "object", "properties": {
+         "url": {"type": "string"}, "path": {"type": "string"},
+         "unzip": {"type": "boolean"}},
+         "required": ["url", "path"]}},
     {"name": "get_project_setting", "description": "Read a project setting.",
      "inputSchema": {"type": "object", "properties": {
          "key": {"type": "string"}}, "required": ["key"]}},
