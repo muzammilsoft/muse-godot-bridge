@@ -104,12 +104,31 @@ CHAT_FILE = os.environ.get(
     "BRIDGE_CHAT_FILE",
     os.path.join(os.path.dirname(QUEUE_FILE) or ".", "chat.json"))
 CHAT_IMAGE_MAX = int(os.environ.get("BRIDGE_CHAT_IMAGE_MAX", str(3 * 1024 * 1024)))
+# Live agent activity for the in-editor chat indicator: which tool is
+# executing right now (or last ran), fed by submit/_call_live.
+ACTIVITY = {"tool": None, "since": None, "last_tool": None, "last_ts": None}
+ACTIVITY_LOCK = threading.Lock()
+
+def activity_start(tool):
+    with ACTIVITY_LOCK:
+        ACTIVITY.update(tool=tool, since=time.time())
+
+def activity_done(tool):
+    with ACTIVITY_LOCK:
+        if ACTIVITY["tool"] == tool:
+            ACTIVITY.update(tool=None, since=None,
+                            last_tool=tool, last_ts=time.time())
+
+def activity_snapshot():
+    with ACTIVITY_LOCK:
+        return dict(ACTIVITY)
+
 CHAT_IMAGE_MIMES = {"image/png": ".png", "image/jpeg": ".jpg",
                     "image/webp": ".webp"}
 
 MUTATING = {"create_scene", "open_scene", "create_script", "attach_script", "add_node", "delete_node", "set_property", "connect_signal",
             "save_scene", "run_scene", "stop_scene", "eval_gdscript",
-            "write_file", "delete_file", "move_file",
+            "write_file", "delete_file", "move_file", "download_asset",
             "set_project_setting", "add_input_action"}
 READONLY = {"ping", "get_scene_tree", "get_property", "screenshot",
             "read_file", "list_dir", "get_project_setting",
@@ -364,6 +383,13 @@ class PluginLink:
 
     def submit(self, method, params, command_id=None, wait=True):
         """Agent entry point. Returns a result dict for the RPC reply."""
+        activity_start(method)
+        try:
+            return self._submit_inner(method, params, command_id, wait)
+        finally:
+            activity_done(method)
+
+    def _submit_inner(self, method, params, command_id=None, wait=True):
         command_id = command_id or uuid.uuid4().hex
         if method in READONLY or method not in MUTATING:
             # Read-only and unknown tools need the live editor; never queue.
@@ -578,7 +604,9 @@ class ChatStore:
                 "pending": sum(1 for m in self.messages
                                if m["role"] == "user"
                                and m["status"] == "pending"),
-                "last_seq": self.next_seq - 1, "stop_seq": self.stop_seq}
+                "last_seq": self.next_seq - 1, "stop_seq": self.stop_seq,
+                "activity": activity_snapshot(),
+                "queue_pending": QUEUE.pending_count()}
 
     def status(self):
         with self.lock:
