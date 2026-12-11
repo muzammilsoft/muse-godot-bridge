@@ -209,6 +209,23 @@ uninstalling the old build first if the signature changes.
   وحذف أو نقل `project.godot` مرفوض.
 - إعدادات المشروع وخريطة الإدخال: `get_project_setting` /
   `set_project_setting` / `list_input_actions` / `add_input_action`.
+- `download_asset`: تنزيل أصل أو بلجن من رابط ويب إلى داخل `res://`
+  مباشرة (`url` و`path`، و`unzip=true` لفك ZIP داخل المشروع مع حماية
+  zip-slip، حد 64MB، إعادة توجيه مدعومة). هكذا يضيف الوكيل أصولاً
+  جاهزة وإضافات Godot من الويب دون تنزيل يدوي.
+- سجل Output: كل أداة تنفذ تكتب سطراً `[Muse Bridge] ▶/✓/✗ ...`
+  في قسم المخرجات، والتنزيل يعرض تقدمه دورياً (نسبة وبايتات) من
+  الإضافة نفسها.
+- مراسلة داخل المحرر (بديل كامل عن التطبيق العائم): رفع صور من
+  المحرر (png/jpg/webp بنفس صيغة image_base64)، ومؤشر نشاط حي
+  (يترقب/يعمل الآن: ينفذ أداة كذا/خامل) بنبض بصري، يتغذى من حالة
+  الخادم وأحداث الأدوات.
+- التقاط أخطاء تلقائي: Logger عبر OS.add_logger يلتقط أخطاء المحرر
+  واللعبة، يعرضها في اللوحة والمخرجات، ويرسلها للوكيل عبر قناة
+  المحادثة بلا نسخ من المستخدم، مع dedupe وحد 10 في الدقيقة.
+- مراسلة داخل المحرر: dock الإضافة فيه قائمة رسائل وحقل كتابة وزر
+  إرسال وزر إيقاف وحالة اتصال، على نقاط `/chat/*` نفسها وبالتوكن
+  نفسه، فلا حاجة لتطبيق عائم أثناء العمل في Godot.
 - `get_editor_log`: ذيل سجل المحرر إن وجد ملفه، و`screenshot`
   بأفضل جهد مع أبعاد الصورة.
 
@@ -220,6 +237,6 @@ uninstalling the old build first if the signature changes.
 Full powers so new capabilities need no plugin update: `eval_gdscript`
 (arbitrary GDScript in the editor with a returned value), project
 file tools inside `res://` only, project settings and input-map
-tools, editor-log tail, best-effort screenshot. **Security: the token
+tools, editor-log tail, best-effort screenshot, and `download_asset` (fetch an asset/plugin URL into `res://`, optional zip extraction with zip-slip guard, 64 MB cap). **Security: the token
 equals full control** because eval is arbitrary code by design. Never
 share the token or pairing link.
