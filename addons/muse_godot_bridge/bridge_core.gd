@@ -155,7 +155,12 @@ func _handle_packet(text: String) -> void:
 		_send({"jsonrpc": "2.0", "id": id, "command_id": command_id,
 			"result": {"duplicate": true, "applied": true}})
 		return
+	print("[Muse Bridge] ▶ %s %s" % [method, _log_params(params)])
 	var result := handle_tool(method, params)
+	if result.has("error"):
+		print("[Muse Bridge] ✗ %s: %s" % [method, str(result["error"])])
+	else:
+		print("[Muse Bridge] ✓ %s done" % method)
 	if command_id != "" and not result.has("error"):
 		_applied_ids[command_id] = true
 		_save_applied()
@@ -172,6 +177,21 @@ func _handle_packet(text: String) -> void:
 			if command_id != "":
 				ok_msg["command_id"] = command_id
 			_send(ok_msg)
+
+
+func _log_params(params: Dictionary) -> String:
+	# One-line, truncated param summary for the Output panel; never log
+	# secrets or whole file contents.
+	var parts: Array = []
+	for k in params:
+		if str(k).to_lower() in ["token", "content", "code", "image_base64"]:
+			parts.append("%s=<%d chars>" % [k, str(params[k]).length()])
+		else:
+			var v := str(params[k])
+			if v.length() > 80:
+				v = v.substr(0, 80) + "…"
+			parts.append("%s=%s" % [k, v])
+	return " ".join(parts)
 
 
 # ---------------------------------------------------------------- tools
@@ -230,6 +250,8 @@ func handle_tool(method: String, params: Dictionary) -> Dictionary:
 			return _tool_add_input_action(params)
 		"get_editor_log":
 			return _tool_get_editor_log(params)
+		"download_asset":
+			return _tool_download_asset(params)
 		_:
 			return {"error": "unknown tool: " + method}
 
@@ -836,3 +858,210 @@ func _to_json(v: Variant) -> Variant:
 			return v
 		_:
 			return str(v)
+
+
+# ---------------------------------------------------------- download_asset
+# Fetch an asset or plugin from the web straight into the project, so
+# the agent can add ready-made models/textures/addons without the user
+# downloading and importing by hand. Params: url, path (res://...),
+# unzip (bool: extract a .zip into path as a directory), timeout_sec.
+# Synchronous HTTPClient poll loop: _handle_packet is sync, so this
+# blocks the editor briefly; capped at MAX_DOWNLOAD_BYTES.
+
+const MAX_DOWNLOAD_BYTES := 67108864  # 64 MB
+
+func _tool_download_asset(params: Dictionary) -> Dictionary:
+	var url := str(params.get("url", ""))
+	var path := str(params.get("path", ""))
+	var unzip := bool(params.get("unzip", false))
+	var timeout_sec := clampf(float(params.get("timeout_sec", 60.0)), 5.0, 300.0)
+	if not (url.begins_with("https://") or url.begins_with("http://")):
+		return {"error": "url must start with https:// or http://"}
+	if not _valid_project_path(path) or path == "res://" \
+			or path == "res://project.godot":
+		return {"error": "path must be a file/dir under res://: " + path}
+	var fetched := _http_get_bytes(url, timeout_sec, 5)
+	if fetched.has("error"):
+		return fetched
+	var bytes: PackedByteArray = fetched["bytes"]
+	if unzip:
+		return _extract_zip_bytes(bytes, path, url)
+	_ensure_parent_dir(path)
+	var fh := FileAccess.open(path, FileAccess.WRITE)
+	if fh == null:
+		return {"error": "cannot write: %s (error %d)"
+			% [path, FileAccess.get_open_error()]}
+	fh.store_buffer(bytes)
+	fh.close()
+	_scan_filesystem()
+	return {"downloaded": true, "url": url, "path": path,
+		"bytes": bytes.size(), "status": fetched["status"]}
+
+
+func _scan_filesystem() -> void:
+	if editor_interface != null:
+		var fs: Object = editor_interface.get_resource_filesystem()
+		if fs != null:
+			fs.scan()
+
+
+func _http_get_bytes(url: String, timeout_sec: float,
+		redirects_left: int) -> Dictionary:
+	# Parse scheme://host[:port]/path?query by hand (no URL class in GDScript).
+	var scheme_end := url.find("://")
+	var rest := url.substr(scheme_end + 3)
+	var slash := rest.find("/")
+	var authority := rest if slash == -1 else rest.substr(0, slash)
+	var req_path := "/" if slash == -1 else rest.substr(slash)
+	var use_tls := url.begins_with("https://")
+	var host := authority
+	var port := 443 if use_tls else 80
+	var colon := authority.rfind(":")
+	if colon != -1:
+		host = authority.substr(0, colon)
+		port = int(authority.substr(colon + 1))
+	if host == "":
+		return {"error": "cannot parse host from url: " + url}
+	var client := HTTPClient.new()
+	# Honor a proxy from the environment when present (desktop/CI);
+	# on the phone these are unset and the connection is direct.
+	var proxy_url := OS.get_environment(
+		"https_proxy" if use_tls else "http_proxy")
+	if proxy_url == "":
+		proxy_url = OS.get_environment(
+			"HTTPS_PROXY" if use_tls else "HTTP_PROXY")
+	if proxy_url != "" and host not in ["localhost", "127.0.0.1", "::1"]:
+		var p_rest := proxy_url.substr(proxy_url.find("://") + 3)
+		var at := p_rest.rfind("@")
+		if at != -1:
+			p_rest = p_rest.substr(at + 1)
+		var p_colon := p_rest.rfind(":")
+		if p_colon != -1:
+			var p_host := p_rest.substr(0, p_colon)
+			var p_port := int(p_rest.substr(p_colon + 1))
+			if use_tls:
+				client.set_https_proxy(p_host, p_port)
+			else:
+				client.set_http_proxy(p_host, p_port)
+	var err := client.connect_to_host(host, port,
+		TLSOptions.client() if use_tls else null)
+	if err != OK:
+		return {"error": "connect failed: %d" % err}
+	var deadline := Time.get_ticks_msec() + int(timeout_sec * 1000.0)
+	while client.get_status() in [HTTPClient.STATUS_CONNECTING,
+			HTTPClient.STATUS_RESOLVING]:
+		client.poll()
+		if Time.get_ticks_msec() > deadline:
+			return {"error": "connect timeout: " + url}
+		OS.delay_msec(10)
+	if client.get_status() != HTTPClient.STATUS_CONNECTED:
+		return {"error": "connect failed, status %d" % client.get_status()}
+	err = client.request(HTTPClient.METHOD_GET, req_path,
+		["User-Agent: muse-godot-bridge", "Accept: */*"])
+	if err != OK:
+		return {"error": "request failed: %d" % err}
+	while client.get_status() == HTTPClient.STATUS_REQUESTING:
+		client.poll()
+		if Time.get_ticks_msec() > deadline:
+			return {"error": "request timeout: " + url}
+		OS.delay_msec(10)
+	if not client.has_response():
+		return {"error": "no response from: " + url}
+	var status := client.get_response_code()
+	if status in [301, 302, 303, 307, 308]:
+		var headers := client.get_response_headers_as_dictionary()
+		var location := ""
+		for k in headers:
+			if str(k).to_lower() == "location":
+				location = str(headers[k])
+		client.close()
+		if location == "" or redirects_left <= 0:
+			return {"error": "redirect without location or too many: %d" % status}
+		if location.begins_with("/"):
+			location = ("https://" if use_tls else "http://") \
+				+ authority + location
+		return _http_get_bytes(location, timeout_sec, redirects_left - 1)
+	if status < 200 or status >= 300:
+		return {"error": "http status %d for %s" % [status, url]}
+	var total := 0
+	var resp_headers := client.get_response_headers_as_dictionary()
+	for k in resp_headers:
+		if str(k).to_lower() == "content-length":
+			total = int(resp_headers[k])
+	print("[Muse Bridge] ⬇ downloading %s%s" % [url,
+		" (%d bytes)" % total if total > 0 else ""])
+	var body := PackedByteArray()
+	var last_report := 0
+	while client.get_status() == HTTPClient.STATUS_BODY:
+		client.poll()
+		var chunk := client.read_response_body_chunk()
+		if chunk.size() > 0:
+			body.append_array(chunk)
+			# Progress from the plugin itself, in the Output panel:
+			# every 10% when the size is known, else every 512 KB.
+			var step := maxi(total / 10, 1) if total > 0 else 524288
+			if body.size() - last_report >= step:
+				last_report = body.size()
+				if total > 0:
+					print("[Muse Bridge] ⬇ %d%% (%d / %d bytes)"
+						% [body.size() * 100 / total, body.size(), total])
+				else:
+					print("[Muse Bridge] ⬇ %d bytes…" % body.size())
+			if body.size() > MAX_DOWNLOAD_BYTES:
+				client.close()
+				return {"error": "download exceeds 64 MB cap"}
+		else:
+			if Time.get_ticks_msec() > deadline:
+				return {"error": "download timeout: " + url}
+			OS.delay_msec(5)
+	client.close()
+	return {"bytes": body, "status": status}
+
+
+func _extract_zip_bytes(bytes: PackedByteArray, dest_dir: String,
+		url: String) -> Dictionary:
+	# ZIPReader needs a file; stage under user:// then extract safely.
+	var tmp := "user://bridge_download_tmp.zip"
+	var fh := FileAccess.open(tmp, FileAccess.WRITE)
+	if fh == null:
+		return {"error": "cannot stage zip in user://"}
+	fh.store_buffer(bytes)
+	fh.close()
+	var reader := ZIPReader.new()
+	if reader.open(tmp) != OK:
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(tmp))
+		return {"error": "downloaded file is not a readable zip"}
+	if not dest_dir.ends_with("/"):
+		dest_dir += "/"
+	var extracted: Array = []
+	var skipped: Array = []
+	for entry in reader.get_files():
+		var clean := entry.replace("\\", "/")
+		# Zip-slip guard: no absolute paths, no .. segments, stay in res://.
+		if clean.begins_with("/") or clean.split("/").has("..") \
+				or clean.contains(":"):
+			skipped.append(entry)
+			continue
+		if clean.ends_with("/"):
+			continue
+		var target := dest_dir + clean
+		if not _valid_project_path(target) \
+				or target == "res://project.godot":
+			skipped.append(entry)
+			continue
+		_ensure_parent_dir(target)
+		var out := FileAccess.open(target, FileAccess.WRITE)
+		if out == null:
+			skipped.append(entry)
+			continue
+		out.store_buffer(reader.read_file(entry))
+		out.close()
+		extracted.append(target)
+	reader.close()
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(tmp))
+	_scan_filesystem()
+	print("[Muse Bridge] ⬇ unzipped %d files into %s (%d skipped)"
+		% [extracted.size(), dest_dir, skipped.size()])
+	return {"downloaded": true, "url": url, "path": dest_dir,
+		"bytes": bytes.size(), "unzipped": true,
+		"extracted": extracted, "skipped": skipped}
